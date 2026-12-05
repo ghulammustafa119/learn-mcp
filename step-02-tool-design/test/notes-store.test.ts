@@ -178,6 +178,37 @@ describe("deleteNote and unknown ids", () => {
   });
 });
 
+describe("damaged stored data", () => {
+  const id = "note_0000000000000_0000";
+  const note = { id, title: "t", body: "b", kind: "other", createdAt: "2026-01-01T00:00:00.000Z" };
+
+  it.each([
+    "not json {",
+    "null",
+    JSON.stringify({ title: "only a title" }),
+    // A valid note stored under another note's key.
+    JSON.stringify({ ...note, id: "note_0000000000000_1111" }),
+  ])("getNote reports it without throwing, and deleteNote keeps it (case %#)", async (stored) => {
+    await env.NOTES.put(`notes:${id}`, stored);
+
+    expect(await store.getNote(id)).toBe("corrupt");
+    expect(await store.deleteNote(id)).toBe("corrupt");
+    expect(await env.NOTES.get(`notes:${id}`)).toBe(stored);
+  });
+
+  it("listNotes leaves out bad ids and bad metadata, and counts them", async () => {
+    const metadata = { title: "t", kind: "other", createdAt: "2026-01-01T00:00:00.000Z" };
+    await env.NOTES.put(`notes:${id}`, JSON.stringify(note), { metadata });
+    await env.NOTES.put("notes:not-an-id", "x", { metadata });
+    await env.NOTES.put("notes:note_0000000000000_2222", "x");
+
+    const page = await store.listNotes({ limit: 10 });
+    expect(page.notes.map((summary) => summary.id)).toEqual([id]);
+    expect(page.count).toBe(1);
+    expect(page.skipped).toBe(2);
+  });
+});
+
 describe("input limits", () => {
   it("accepts a title of 100 emoji and rejects 101", () => {
     // The limit counts code points, like maxLength in JSON Schema. Each of

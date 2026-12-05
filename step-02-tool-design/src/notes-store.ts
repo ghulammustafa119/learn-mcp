@@ -10,24 +10,30 @@ import { z } from "zod";
 // Note: in the installed Zod (4.6.7), max() counts Unicode code points, not
 // UTF-16 code units like `string.length`. A single emoji such as 😀 counts as 1
 // here, although its `.length` is 2.
+// Every message names the problem and the next step, because the model reads it
+// and decides what to do. None of them repeats the value that was sent.
 export const noteTitleSchema = z
-  .string()
+  .string({ error: "title is required text: send a short title and try again" })
   .trim()
-  .min(1, "title must not be empty")
-  .max(100, "title must be at most 100 characters");
+  .min(1, "title must not be empty: send a short title and try again")
+  .max(100, "title must be at most 100 characters: shorten it and try again");
 
 export const noteBodySchema = z
-  .string()
+  .string({ error: "body is required text: send the note text and try again" })
   .trim()
-  .min(1, "body must not be empty")
-  .max(2000, "body must be at most 2000 characters");
+  .min(1, "body must not be empty: send the note text and try again")
+  .max(2000, "body must be at most 2000 characters: shorten it or split it into two notes");
 
-export const noteKindSchema = z.enum(["call", "meeting", "task", "other"]);
+export const noteKindSchema = z.enum(["call", "meeting", "task", "other"], {
+  error: "kind must be call, meeting, task or other: pick one or leave it out",
+});
+
+const ID_HELP = "id must look like note_1234567890123_ab12: use list_notes to find ids";
 
 // The strict pattern means a caller can never smuggle in a different key.
 export const noteIdSchema = z
-  .string()
-  .regex(/^note_\d{13}_[0-9a-f]{4}$/, "id must look like note_1234567890123_ab12 (use list_notes to find ids)");
+  .string({ error: ID_HELP })
+  .regex(/^note_\d{13}_[0-9a-f]{4}$/, ID_HELP);
 
 export const newNoteSchema = z.object({
   title: noteTitleSchema,
@@ -56,7 +62,14 @@ export type NotesPage = {
   count: number;
   hasMore: boolean;
   nextCursor?: string;
+  /** Stored entries left out of this page because they could not be read. */
+  skipped?: number;
 };
+
+/** The stored data for an id exists but is not a valid note. */
+export const CORRUPT = "corrupt";
+
+export type NoteLookup = Note | typeof CORRUPT | null;
 
 // --- Keys -------------------------------------------------------------------
 
@@ -86,7 +99,7 @@ function createId(timestamp: number): string {
 // Only the four KV operations we use. A real KVNamespace fits this shape, and a
 // test can pass a small fake instead.
 export type NotesKv = {
-  get(key: string, type: "json"): Promise<unknown>;
+  get(key: string, type: "text"): Promise<string | null>;
   put(key: string, value: string, options?: { metadata?: unknown }): Promise<void>;
   delete(key: string): Promise<void>;
   list(options: { prefix: string; limit: number; cursor?: string }): Promise<
@@ -95,13 +108,27 @@ export type NotesKv = {
   >;
 };
 
+// Checks what comes out of storage instead of trusting it. Returns null when
+// the text is not JSON, is not a note, or claims to be a different note.
+function parseStoredNote(text: string, id: string): Note | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const note = noteSchema.safeParse(value);
+  return note.success && note.data.id === id ? note.data : null;
+}
+
 export function createNotesStore(kv: NotesKv, now: () => number = Date.now) {
-  async function getNote(id: string): Promise<Note | null> {
+  // A failing KV call still throws: that is an outage, which the tools report.
+  async function getNote(id: string): Promise<NoteLookup> {
     if (!noteIdSchema.safeParse(id).success) return null;
-    const stored = await kv.get(keyFor(id), "json");
+    // Read as text, so that broken JSON is told apart from a KV failure.
+    const stored = await kv.get(keyFor(id), "text");
     if (stored === null) return null;
-    // Check what comes out of storage instead of trusting its shape.
-    return noteSchema.parse(stored);
+    return parseStoredNote(stored, id) ?? CORRUPT;
   }
 
   return {
@@ -129,27 +156,37 @@ export function createNotesStore(kv: NotesKv, now: () => number = Date.now) {
 
       const notes: NoteSummary[] = [];
       for (const key of result.keys) {
-        const metadata = noteMetadataSchema.safeParse(key.metadata);
-        // A key without valid metadata was not written by this store: skip it
-        // rather than failing the whole page.
-        if (metadata.success) {
-          notes.push({ id: key.name.slice(KEY_PREFIX.length), ...metadata.data });
-        }
+        // Both the id in the key name and the metadata must be valid. An entry
+        // that fails was not written by this store: leave it out rather than
+        // failing the whole page.
+        const summary = noteSummarySchema.safeParse({
+          ...(key.metadata as object | undefined),
+          id: key.name.slice(KEY_PREFIX.length),
+        });
+        if (summary.success) notes.push(summary.data);
       }
+      const skipped = result.keys.length - notes.length;
 
       // Only KV knows whether there is more. A page can be short, or even
       // empty, and still have a next page (for example after deletions), so
       // the number of notes tells us nothing.
-      if (result.list_complete) {
-        return { notes, count: notes.length, hasMore: false };
-      }
-      return { notes, count: notes.length, hasMore: true, nextCursor: result.cursor };
+      return {
+        notes,
+        count: notes.length,
+        ...(result.list_complete
+          ? { hasMore: false }
+          : { hasMore: true, nextCursor: result.cursor }),
+        ...(skipped > 0 ? { skipped } : {}),
+      };
     },
 
-    /** Returns the deleted note, or null when there was nothing to delete. */
-    async deleteNote(id: string): Promise<Note | null> {
+    /**
+     * Returns the deleted note, or null when there was nothing to delete.
+     * Damaged data is reported and left in place for the owner to inspect.
+     */
+    async deleteNote(id: string): Promise<NoteLookup> {
       const note = await getNote(id);
-      if (note === null) return null;
+      if (note === null || note === CORRUPT) return note;
       await kv.delete(keyFor(id));
       return note;
     },
