@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-02",
+  "main": "src/index.ts",
+  // The installed workerd supports compatibility dates up to 2026-12-04 only.
+  // No nodejs_compat flag is needed: Node.js compatibility is on by default from 2026-08-04.
+  "compatibility_date": "2026-12-04",
+  "kv_namespaces": [
+    {
+      "binding": "NOTES",
+      "id": "5e2913147df24cd1b2c06f65e218e0db"
+    }
+  ]
+}
