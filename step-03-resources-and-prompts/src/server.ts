@@ -1,12 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { env } from "cloudflare:workers";
 import { createNotesStore, type NotesStore } from "./notes-store";
+import { registerNoteResources } from "./resources";
 import { registerTools } from "./tools";
 
 /** Builds a server around any notes store, so tests can pass a failing one. */
-export function buildServer(store: NotesStore): McpServer {
+export function buildServer(store: NotesStore, onNotesChanged?: () => void): McpServer {
   const server = new McpServer({ name: "learn-mcp-step-03", version: "1.0.0" });
-  registerTools(server, store);
+  registerTools(server, store, onNotesChanged);
+  registerNoteResources(server, store);
   return server;
 }
 
@@ -17,6 +19,6 @@ export function buildServer(store: NotesStore): McpServer {
 //
 // The handler does not pass `env` to this factory, so the binding is read from
 // "cloudflare:workers". The factory's own argument is deliberately ignored.
-export function createServer(): McpServer {
-  return buildServer(createNotesStore(env.NOTES));
+export function createServer(onNotesChanged?: () => void): McpServer {
+  return buildServer(createNotesStore(env.NOTES), onNotesChanged);
 }

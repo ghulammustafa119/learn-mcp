@@ -5,7 +5,13 @@ import { createServer } from "./server";
 // request it calls createServer, which builds a fresh McpServer. Nothing about
 // a request is kept between calls, so any copy of the Worker can answer any
 // request.
-const handler = createMcpHandler(createServer);
+// The server is told to publish list changes on this handler, which is the one
+// holding the subscriptions/listen streams.
+const handler = createMcpHandler(() =>
+  createServer(() => {
+    handler.notify.resourcesChanged();
+  }),
+);
 
 export default {
   fetch(request, env, ctx) {

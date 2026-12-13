@@ -28,6 +28,20 @@ export const noteKindSchema = z.enum(["call", "meeting", "task", "other"], {
   error: "kind must be call, meeting, task or other: pick one or leave it out",
 });
 
+// Optional labels. A strict format and small limits keep them safe to show and
+// cheap to store in KV metadata. A wrong tag is rejected, never rewritten.
+const TAG_HELP =
+  "each tag must be 1 to 20 characters of a-z, 0-9 or -, not starting or ending with -: fix the tag and try again";
+
+export const tagSchema = z
+  .string({ error: TAG_HELP })
+  .regex(/^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$/, TAG_HELP);
+
+export const tagsSchema = z
+  .array(tagSchema, { error: "tags must be a list of short words: send a list or leave it out" })
+  .max(5, "a note takes at most 5 tags: remove some and try again")
+  .refine((tags) => new Set(tags).size === tags.length, "tags must not repeat: remove the duplicate");
+
 const ID_HELP = "id must look like note_1234567890123_ab12: use list_notes to find ids";
 
 // The strict pattern means a caller can never smuggle in a different key.
@@ -39,6 +53,7 @@ export const newNoteSchema = z.object({
   title: noteTitleSchema,
   body: noteBodySchema,
   kind: noteKindSchema,
+  tags: tagsSchema.optional(),
 });
 
 // What KV list() hands back for each note without reading its value. KV allows
@@ -47,6 +62,8 @@ const noteMetadataSchema = z.object({
   title: noteTitleSchema,
   kind: noteKindSchema,
   createdAt: z.iso.datetime(),
+  // Optional, so notes saved before tags existed still read as they are.
+  tags: tagsSchema.optional(),
 });
 
 export const noteSummarySchema = noteMetadataSchema.extend({ id: noteIdSchema });
@@ -136,13 +153,15 @@ export function createNotesStore(kv: NotesKv, now: () => number = Date.now) {
 
     async createNote(input: NewNote): Promise<Note> {
       // Parsed here too, so the store can never write an oversized note.
-      const { title, body, kind } = newNoteSchema.parse(input);
+      const { title, body, kind, tags } = newNoteSchema.parse(input);
       const timestamp = now();
       const id = createId(timestamp);
       const createdAt = new Date(timestamp).toISOString();
-      const note: Note = { id, title, body, kind, createdAt };
+      // A note without tags is stored without the field.
+      const labels = tags?.length ? { tags } : {};
+      const note: Note = { id, title, body, kind, createdAt, ...labels };
       await kv.put(keyFor(id), JSON.stringify(note), {
-        metadata: { title, kind, createdAt },
+        metadata: { title, kind, createdAt, ...labels },
       });
       return note;
     },

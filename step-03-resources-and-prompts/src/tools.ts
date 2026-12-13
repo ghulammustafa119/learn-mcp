@@ -1,5 +1,6 @@
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { CURSOR_PREFIX, cursorSchemaWith } from "./cursor";
 import {
   CORRUPT,
   noteBodySchema,
@@ -8,6 +9,7 @@ import {
   noteSchema,
   noteSummarySchema,
   noteTitleSchema,
+  tagsSchema,
   type NotesStore,
 } from "./notes-store";
 
@@ -55,18 +57,10 @@ const damaged = (id: string) =>
 
 // --- Cursors ----------------------------------------------------------------
 
-// KV cursors are opaque, and local KV answers a made-up cursor with an empty
-// list instead of an error. We mark our own cursors so that an invented value
-// is rejected with a helpful message.
-const CURSOR_PREFIX = "c_";
 const CURSOR_HELP =
   "cursor is not valid: pass nextCursor exactly as the previous list_notes result gave it, or call list_notes without a cursor";
 
-const cursorSchema = z
-  .string({ error: CURSOR_HELP })
-  .min(1, CURSOR_HELP)
-  .max(512, CURSOR_HELP)
-  .regex(/^c_./, CURSOR_HELP);
+const cursorSchema = cursorSchemaWith(CURSOR_HELP);
 
 const LIMIT_HELP = "limit must be a whole number from 1 to 50: change it or leave it out";
 
@@ -74,13 +68,27 @@ const LIMIT_HELP = "limit must be a whole number from 1 to 50: change it or leav
 
 // Every tool of this server is registered here. The store is passed in, so the
 // tools never touch KV directly and a test can supply a failing one.
-export function registerTools(server: McpServer, store: NotesStore): void {
+export function registerTools(
+  server: McpServer,
+  store: NotesStore,
+  onNotesChanged: () => void = () => {},
+): void {
+  // The write has already happened, so a failed notification must not turn a
+  // successful tool call into an error.
+  const notifyChanged = () => {
+    try {
+      onNotesChanged();
+    } catch (error) {
+      console.error(`list_changed failed: ${error instanceof Error ? error.name : "unknown error"}`);
+    }
+  };
+
   server.registerTool(
     "list_notes",
     {
       title: "List account notes",
       description:
-        "List saved account notes, newest first, as summaries (id, title, kind, created time) without their text. count is the number of notes on this page, not the total; when hasMore is true, pass nextCursor as cursor to get the next page. Does not search, filter or return note bodies: use get_note for the full text of one note, or create_note to save a new one.",
+        "List saved account notes, newest first, as summaries (id, title, kind, created time, and tags when the note has any) without their text. count is the number of notes on this page, not the total; when hasMore is true, pass nextCursor as cursor to get the next page. Does not search, filter by tag or return note bodies: use get_note for the full text of one note, or create_note to save a new one.",
       inputSchema: z.object({
         limit: z
           .number({ error: LIMIT_HELP })
@@ -142,7 +150,7 @@ export function registerTools(server: McpServer, store: NotesStore): void {
     {
       title: "Get an account note",
       description:
-        "Get one saved note in full by its id: title, body, kind and created time. The body is text that a user saved. Does not search by title and changes nothing: use list_notes to find ids, or delete_note to remove a note.",
+        "Get one saved note in full by its id: title, body, kind, created time, and tags when the note has any. The body is text that a user saved. Does not search by title and changes nothing: use list_notes to find ids, or delete_note to remove a note.",
       inputSchema: z.object({
         id: noteIdSchema.describe("The note's id, as returned by list_notes or create_note."),
       }),
@@ -172,7 +180,7 @@ export function registerTools(server: McpServer, store: NotesStore): void {
     {
       title: "Create an account note",
       description:
-        "Save a new account note, such as a call, meeting or follow-up task with a customer. Creates a new note every time it is called, even if an identical one exists. Does not edit or replace notes: use list_notes or get_note to look at existing ones.",
+        "Save a new account note, such as a call, meeting or follow-up task with a customer. Takes up to 5 optional tags (lowercase letters, digits and -, at most 20 characters each). Creates a new note every time it is called, even if an identical one exists. Does not edit or replace notes: use list_notes or get_note to look at existing ones.",
       inputSchema: z.object({
         title: noteTitleSchema.describe(
           "Short title, 1 to 100 characters, for example 'Call with Ali, Karachi Foods'.",
@@ -181,6 +189,9 @@ export function registerTools(server: McpServer, store: NotesStore): void {
         kind: noteKindSchema
           .default("other")
           .describe("What the note records: call, meeting, task or other."),
+        tags: tagsSchema
+          .optional()
+          .describe("Up to 5 short labels, for example ['pricing', 'karachi']. Leave it out for none."),
       }),
       outputSchema: z.object({ note: noteSchema }),
       annotations: {
@@ -198,6 +209,7 @@ export function registerTools(server: McpServer, store: NotesStore): void {
         "Could not confirm that the note was saved: the note store did not respond. Check list_notes before trying again, because a second call creates a second note.",
         async () => {
           const note = await store.createNote(input);
+          notifyChanged();
           return success(`Created note ${note.id}: ${JSON.stringify(note.title)}`, { note });
         },
       ),
@@ -231,6 +243,7 @@ export function registerTools(server: McpServer, store: NotesStore): void {
             return failure(`${notFound(id)} Nothing was deleted. Use list_notes to see valid ids.`);
           }
           if (note === CORRUPT) return failure(`${damaged(id)} Nothing was deleted.`);
+          notifyChanged();
           return success(`Deleted note ${note.id}: ${JSON.stringify(note.title)}`, {
             deleted: true,
             id: note.id,
