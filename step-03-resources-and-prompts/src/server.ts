@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { env } from "cloudflare:workers";
 import { createNotesStore, type NotesStore } from "./notes-store";
+import { registerNotePrompts } from "./prompts";
 import { registerNoteResources } from "./resources";
 import { registerTools } from "./tools";
 
@@ -9,6 +10,7 @@ export function buildServer(store: NotesStore, onNotesChanged?: () => void): Mcp
   const server = new McpServer({ name: "learn-mcp-step-03", version: "1.0.0" });
   registerTools(server, store, onNotesChanged);
   registerNoteResources(server, store);
+  registerNotePrompts(server);
   return server;
 }
 
