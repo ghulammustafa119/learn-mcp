@@ -5,7 +5,7 @@ import { registerTools } from "./tools";
 
 /** Builds a server around any notes store, so tests can pass a failing one. */
 export function buildServer(store: NotesStore): McpServer {
-  const server = new McpServer({ name: "learn-mcp-step-02", version: "1.0.0" });
+  const server = new McpServer({ name: "learn-mcp-step-03", version: "1.0.0" });
   registerTools(server, store);
   return server;
 }
